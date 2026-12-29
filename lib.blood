@@ -1,0 +1,14 @@
+//! Device identification primitives for a native Leap Motion SDK.
+namespace leapmotion
+
+/// USB vendor ID observed on the connected Leap Motion Controller.
+pub fn leap_motion_vendor_id() -> u16 { 0xf182 }
+
+/// USB product ID observed on the connected Leap Motion Controller.
+pub fn controller_product_id() -> u16 { 0x0003 }
+
+/// Whether a USB descriptor matches the observed controller model.
+/// This does not establish that the device is accessible or tracking.
+pub fn is_supported_usb_device(vendor_id: u16, product_id: u16) -> bool {
+    vendor_id == leap_motion_vendor_id() && product_id == controller_product_id()
+}

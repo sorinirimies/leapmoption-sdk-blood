@@ -1,0 +1,6 @@
+Package {
+    name: "leapmotion"
+    version: "0.1.0"
+    entry: "leapmotion.doctor.main"
+    caps: [.Fs, .Stdio]
+}

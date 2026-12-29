@@ -1,0 +1,16 @@
+namespace leapmotion.doctor
+
+/// Report controller discovery without opening or reconfiguring hardware.
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let devices = leapmotion.linux.discover("/sys/bus/usb/devices")?
+        if devices.is_empty() {
+            std.sys.Stdio.write_out("No Leap Motion Controller (f182:0003) found.\n")?
+            return 1
+        }
+        for device in devices {
+            std.sys.Stdio.write_out("Leap Motion Controller (f182:0003): $device\n")?
+        }
+        0
+    }
+}

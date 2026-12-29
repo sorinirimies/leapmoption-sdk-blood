@@ -1,0 +1,12 @@
+namespace leapmotion
+
+test "recognizes connected controller USB IDs" {
+    assert is_supported_usb_device(0xf182, 0x0003)
+}
+
+test "rejects different vendor or product" {
+    assert !is_supported_usb_device(0xf183, 0x0003)
+    assert !is_supported_usb_device(0xf182, 0x0004)
+    assert !is_supported_usb_device(0, 0)
+    assert !is_supported_usb_device(0xffff, 0xffff)
+}
