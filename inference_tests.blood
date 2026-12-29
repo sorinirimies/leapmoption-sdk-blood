@@ -1,0 +1,57 @@
+namespace leapmotion.inference
+
+priv fn size(width: u64, height: u64) -> Size { Size { width, height } }
+priv fn roi(x: u64, y: u64, width: u64, height: u64) -> Roi { Roi { x, y, width, height } }
+
+test "normalizes each grayscale value without changing layout" {
+    let input: [u8; 6] = [0, 51, 102, 153, 204, 255]
+    let out = prepare_grayscale(input, size(3, 2), roi(0, 0, 3, 2), size(3, 2))?
+    assert out.len() == 6
+    assert out[0] == 0.0
+    assert out[1] == 0.2
+    assert out[2] == 0.4
+    assert out[3] == 0.6
+    assert out[4] == 0.8
+    assert out[5] == 1.0
+    assert input[1] == 51
+}
+
+test "crop and nonuniform resizing use destination pixel centers" {
+    let input: [u8; 12] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110]
+    let out = prepare_grayscale(input, size(4, 3), roi(1, 0, 3, 3), size(2, 1))?
+    assert out.len() == 2
+    // Center sample y=1, x=1 and 3: 50 and 70.
+    assert out[0] == 50.0 / 255.0
+    assert out[1] == 70.0 / 255.0
+    let up = prepare_grayscale(input, size(4, 3), roi(1, 1, 2, 1), size(4, 2))?
+    assert up.len() == 8
+    assert up[0] == 50.0 / 255.0
+    assert up[1] == 50.0 / 255.0
+    assert up[2] == 60.0 / 255.0
+    assert up[3] == 60.0 / 255.0
+    assert up[4] == up[0]
+    assert up[7] == up[3]
+}
+
+test "typed errors distinguish dimensions length and crop" {
+    let input: [u8; 4] = [0, 1, 2, 3]
+    assert (try prepare_grayscale(input, size(2, 2), roi(0, 0, 2, 2), size(1, 1))).is_ok()
+    assert (try prepare_grayscale(input, size(0, 2), roi(0, 0, 1, 1), size(1, 1))).err() is .Some(.InvalidSize)
+    assert (try prepare_grayscale(input, size(2, 2), roi(0, 0, 2, 2), size(0, 1))).err() is .Some(.InvalidSize)
+    assert (try prepare_grayscale(input, size(2, 3), roi(0, 0, 1, 1), size(1, 1))).err() is .Some(.InvalidPlaneLength)
+    assert (try prepare_grayscale(input, size(1, 1), roi(0, 0, 1, 1), size(1, 1))).err() is .Some(.InvalidPlaneLength)
+    assert (try prepare_grayscale(input, size(2, 2), roi(0, 0, 0, 1), size(1, 1))).err() is .Some(.InvalidRoi)
+    assert (try prepare_grayscale(input, size(2, 2), roi(2, 0, 1, 1), size(1, 1))).err() is .Some(.InvalidRoi)
+    assert (try prepare_grayscale(input, size(2, 2), roi(1, 1, 2, 1), size(1, 1))).err() is .Some(.InvalidRoi)
+    assert (try prepare_grayscale(input, size(2, 2), roi(1, 1, std.u64.MAX, 1), size(1, 1))).err() is .Some(.InvalidRoi)
+    assert (try prepare_grayscale(input, size(std.u64.MAX, 2), roi(0, 0, 1, 1), size(1, 1))).err() is .Some(.InvalidSize)
+    assert (try prepare_grayscale(input, size(2, 2), roi(0, 0, 2, 2), size(4194304, 2))).err() is .Some(.InvalidSize)
+}
+
+test "plane pixel limit is inclusive and oversized dimensions fail" {
+    let plane = Vec.filled<u8>(max_plane_pixels(), 255)
+    let out = prepare_grayscale(plane, size(max_plane_pixels(), 1), roi(0, 0, max_plane_pixels(), 1), size(1, 1))?
+    assert out.len() == 1
+    assert out[0] == 1.0
+    assert (try prepare_grayscale(plane, size(max_plane_pixels() + 1, 1), roi(0, 0, 1, 1), size(1, 1))).err() is .Some(.InvalidSize)
+}

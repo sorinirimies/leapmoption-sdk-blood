@@ -1,0 +1,50 @@
+//! Transport-independent splitting of an already-extracted stereo pixel payload.
+namespace leapmotion.stereo
+
+/// Largest accepted plane, in pixels (4,194,304). The payload is at most twice this.
+pub fn max_plane_pixels() -> u64 { 4194304 }
+
+/// The validation error preventing a frame from being decoded.
+@derive(Copy, Eq, Show)
+pub enum DecodeError {
+    /// A width or height is zero.
+    EmptyDimensions,
+    /// The dimensions would exceed the pixel budget (including overflow).
+    FrameTooLarge,
+    /// The payload size differs from exactly two bytes per pixel.
+    PayloadLength { expected: u64, actual: u64 },
+    /// An output plane differs in length from exactly one byte per pixel.
+    PlaneLength { expected: u64, lane0: u64, lane1: u64 },
+}
+
+/// Validates dimensions and returns the number of pixels in each lane.
+///
+/// Bounds are checked before multiplication; oversize inputs fail rather than
+/// overflowing, allocating, or indexing into the supplied buffers.
+pub fn plane_pixels(width: u64, height: u64) -> u64 fails { DecodeError } {
+    if width == 0 || height == 0 { fail .EmptyDimensions }
+    let max = max_plane_pixels()
+    if width > max / height { fail .FrameTooLarge }
+    width * height
+}
+
+/// Splits alternating bytes into caller-owned grayscale planes with no allocation.
+///
+/// Given a validated pixel index `i`, lane 0 receives `payload[2*i]` and
+/// lane 1 receives `payload[2*i+1]`. Physical left/right mapping is unknown.
+/// The byte stream must already contain just pixel data in this layout: this
+/// function does not strip USB/UVC headers, row padding, or transport framing.
+/// Both output slices must be disjoint, exactly the plane size, and not alias
+/// the payload. On a returned error neither plane is modified.
+pub fn decode_into(width: u64, height: u64, payload: [u8], mut lane0: [u8], mut lane1: [u8]) fails { DecodeError } {
+    let pixels = plane_pixels(width, height)?
+    let expected = pixels * 2
+    if payload.len() != expected { fail .PayloadLength { expected, actual: payload.len() } }
+    if lane0.len() != pixels || lane1.len() != pixels {
+        fail .PlaneLength { expected: pixels, lane0: lane0.len(), lane1: lane1.len() }
+    }
+    for i in 0..pixels {
+        lane0[i] = payload[i * 2]
+        lane1[i] = payload[i * 2 + 1]
+    }
+}

@@ -1,0 +1,60 @@
+namespace leapmotion.capture
+
+test "Linux x86_64 kernel ABI structure sizes" {
+    assert std.mem.size_of<Format>() == 208
+    assert std.mem.size_of<RequestBuffers>() == 20
+    assert std.mem.size_of<Buffer>() == 88
+    assert std.mem.size_of<PollFd>() == 8
+}
+
+test "invalid timeout is rejected before opening path" {
+    provide { Native, std.os.Libc } {
+        let a = try capture_once("/definitely-not-a-device", 0)
+        let b = try capture_once("/definitely-not-a-device", 10001)
+        assert a is .Err(.InvalidTimeout)
+        assert b is .Err(.InvalidTimeout)
+    }
+}
+
+test "missing capture node returns open errno" {
+    provide { Native, std.os.Libc } {
+        let result = try capture_once("/definitely-not-a-device", 100)
+        assert result is .Err(.System { operation: "open", errno: 2 })
+    }
+}
+
+test "non video node returns format error" {
+    provide { Native, std.os.Libc } {
+        let result = try capture_once("/dev/null", 100)
+        assert result is .Err(.System { operation: "get format", errno: 25 })
+    }
+}
+
+
+test "native mapping and copy preserve bytes from a real OS mapping" {
+    provide { Native, std.os.Libc } {
+        let fd = std.os.Libc.open("/dev/zero", 0x80000, 0)?
+        defer close_fd(fd)?
+        let address = Native.map(0, 4096, 1, 2, fd, 0)?
+        defer unmap(address.to_u64(), 4096)?
+        let dst = std.bytes.Bytes.with_capacity(32)
+        dst.resize(32, 123)
+        let _ = Native.copy(mut dst.slice_mut(0, 32), address.to_u64(), 32)
+        for byte in dst.view_of() { assert byte == 0 }
+    }
+}
+
+test "format and mapped length limits reject invalid data before copying" {
+    assert valid_format(640, 240, 307200)
+    assert valid_format(1, 1, 8388608)
+    assert !valid_format(0, 1, 1)
+    assert !valid_format(1, 0, 1)
+    assert !valid_format(1, 1, 0)
+    assert !valid_format(1, 1, 8388609)
+    assert valid_dequeued(0, 4, 8, 8, 0)
+    assert !valid_dequeued(1, 4, 8, 8, 0)
+    assert !valid_dequeued(0, 0, 8, 8, 0)
+    assert !valid_dequeued(0, 9, 8, 16, 0)
+    assert !valid_dequeued(0, 9, 16, 8, 0)
+    assert !valid_dequeued(0, 4, 8, 8, 0x40)
+}

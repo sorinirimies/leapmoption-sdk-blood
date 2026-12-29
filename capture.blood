@@ -1,0 +1,116 @@
+//! Linux V4L2 one-shot capture. ABI layouts are Linux x86_64 only.
+namespace leapmotion.capture
+
+/// A raw V4L2 buffer; `fourcc` describes its bytes, not necessarily RGB.
+pub struct CaptureFrame {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub fourcc: u32,
+    pub sequence: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// Capture did not complete. `System` contains the failing operation and errno.
+@derive(Eq, Show)
+pub enum CaptureError {
+    Unsupported,
+    InvalidTimeout,
+    InvalidFormat,
+    InvalidBuffer,
+    Timeout,
+    PollEvent,
+    System { operation: str, errno: i32 },
+}
+
+// Linux UAPI structures from videodev2.h, using the x86_64 C ABI. Kernel
+// structures are zero-initialized, including reserved fields. Constants are
+// the Linux _IOC values for these exact sizes and are not portable to other ABIs.
+@repr(C) struct Format {
+    kind: u32, pad: u32, width: u32, height: u32, fourcc: u32,
+    field: u32, stride: u32, size: u32, rest: [u8; 176],
+}
+@derive(Copy) @repr(C) struct RequestBuffers {
+    count: u32, kind: u32, memory: u32, capabilities: u32, flags: u8, reserved: [u8; 3],
+}
+@repr(C) struct Buffer {
+    index: u32, kind: u32, bytes_used: u32, flags: u32, field: u32, pad: u32,
+    time_sec: i64, time_usec: i64, timecode: [u8; 16], sequence: u32, memory: u32,
+    offset: u64, length: u32, reserved2: u32, request_fd: i32, pad2: u32,
+}
+@derive(Copy) @repr(C) struct PollFd { fd: i32, events: i16, revents: i16 }
+
+/// Linux native calls. This service is an implementation detail of capture.
+/// Its callers must not pass untrusted raw pointers or descriptors.
+pub extern service Native {
+    priv fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    priv fn format(fd: i32, request: u64, ...mut data: Format) -> i32 fails { std.os.Errno } = "ioctl";
+    priv fn request(fd: i32, request: u64, ...mut data: RequestBuffers) -> i32 fails { std.os.Errno } = "ioctl";
+    priv fn buffer(fd: i32, request: u64, ...mut data: Buffer) -> i32 fails { std.os.Errno } = "ioctl";
+    priv fn stream(fd: i32, request: u64, ...@ptr mut kind: [u32]) -> i32 fails { std.os.Errno } = "ioctl";
+    priv fn poll(mut fd: PollFd, count: u64, timeout: i32) -> i32 fails { std.os.Errno } = "poll";
+    priv fn map(addr: u64, length: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> i64 fails { std.os.Errno } = "mmap";
+    priv fn unmap(addr: u64, length: u64) -> i32 fails { std.os.Errno } = "munmap";
+    priv fn copy(@ptr mut dst: [u8], src: u64, length: u64) -> u64 = "memcpy";
+}
+
+priv fn close_fd(fd: i32) needs { Native } fails { CaptureError } {
+    try { let _ = Native.close(fd)? } catch { e => fail .System { operation: "close", errno: e.code } }
+}
+priv fn unmap(addr: u64, length: u64) needs { Native } fails { CaptureError } {
+    try { let _ = Native.unmap(addr, length)? } catch { e => fail .System { operation: "munmap", errno: e.code } }
+}
+priv fn stop(fd: i32) needs { Native } fails { CaptureError } {
+    let kind: [u32; 1] = [1]
+    try { let _ = Native.stream(fd, 0x40045613, mut kind)? } catch { e => fail .System { operation: "streamoff", errno: e.code } }
+}
+
+/// Capture the current format from a V4L2 node using MMAP and a bounded poll.
+/// It does not configure the device or run the vendor initialization sequence.
+/// `timeout_ms` is 1..=10000 and applies to the poll, not potentially blocking
+/// kernel ioctls. The caller must pass the intended controller's video node.
+/// On success the mapping is copied before stream-off, unmap and close.
+/// Resources are released on ordinary success/failure; traps skip defers.
+pub fn capture_once(path: str, timeout_ms: u32) -> CaptureFrame needs { Native, std.os.Libc } fails { CaptureError } {
+    if std.os.target() != .Linux || std.os.host_arch_raw() != .Some(std.os.CpuArch.X86_64) { fail .Unsupported }
+    if timeout_ms == 0 || timeout_ms > 10000 { fail .InvalidTimeout }
+    if std.mem.size_of<Format>() != 208 || std.mem.size_of<Buffer>() != 88 || std.mem.size_of<RequestBuffers>() != 20 || std.mem.align_of<Buffer>() != 8 || std.mem.size_of<std.ffi.CSize>() != 8 {
+        fail .Unsupported
+    }
+    // O_RDWR | O_NONBLOCK | O_CLOEXEC. No configuration or firmware writes.
+    let fd = try { std.os.Libc.open(path, 0x80802, 0)? } catch { e => fail .System { operation: "open", errno: e.code } }
+    defer close_fd(fd)?
+    let fmt = Format { kind: 1, pad: 0, width: 0, height: 0, fourcc: 0, field: 0, stride: 0, size: 0, rest: [0; 176] }
+    try { let _ = Native.format(fd, 0xc0d05604, mut fmt)? } catch { e => fail .System { operation: "get format", errno: e.code } }
+    if !valid_format(fmt.width, fmt.height, fmt.size) { fail .InvalidFormat }
+    let req = RequestBuffers { count: 1, kind: 1, memory: 1, capabilities: 0, flags: 0, reserved: [0; 3] }
+    try { let _ = Native.request(fd, 0xc0145608, mut req)? } catch { e => fail .System { operation: "request buffers", errno: e.code } }
+    if req.count == 0 { fail .InvalidBuffer }
+    let buf = Buffer { index: 0, kind: 1, bytes_used: 0, flags: 0, field: 0, pad: 0, time_sec: 0, time_usec: 0, timecode: [0; 16], sequence: 0, memory: 1, offset: 0, length: 0, reserved2: 0, request_fd: 0, pad2: 0 }
+    try { let _ = Native.buffer(fd, 0xc0585609, mut buf)? } catch { e => fail .System { operation: "query buffer", errno: e.code } }
+    if buf.length == 0 || buf.length > 8388608 || buf.offset > 0xffffffff { fail .InvalidBuffer }
+    let length = buf.length.to_u64()
+    let addr = try { Native.map(0, length, 3, 1, fd, buf.offset.to_i64())? } catch { e => fail .System { operation: "mmap", errno: e.code } }
+    defer unmap(addr.to_u64(), length)?
+    try { let _ = Native.buffer(fd, 0xc058560f, mut buf)? } catch { e => fail .System { operation: "queue buffer", errno: e.code } }
+    let kind: [u32; 1] = [1]
+    try { let _ = Native.stream(fd, 0x40045612, mut kind)? } catch { e => fail .System { operation: "streamon", errno: e.code } }
+    defer stop(fd)?
+    let pollfd = PollFd { fd, events: 1, revents: 0 }
+    let ready = try { Native.poll(mut pollfd, 1, timeout_ms.to_i32())? } catch { e => fail .System { operation: "poll", errno: e.code } }
+    if ready == 0 { fail .Timeout }
+    if pollfd.revents & 0x38 != 0 || pollfd.revents & 1 == 0 { fail .PollEvent }
+    try { let _ = Native.buffer(fd, 0xc0585611, mut buf)? } catch { e => fail .System { operation: "dequeue buffer", errno: e.code } }
+    if !valid_dequeued(buf.index, buf.bytes_used, buf.length, length, buf.flags) { fail .InvalidBuffer }
+    let out = std.bytes.Bytes.zeroed(buf.bytes_used.to_u64())
+    let _ = Native.copy(mut out.slice_mut(0, buf.bytes_used.to_u64()), addr.to_u64(), buf.bytes_used.to_u64())
+    CaptureFrame { width: fmt.width, height: fmt.height, stride: fmt.stride, fourcc: fmt.fourcc, sequence: buf.sequence, bytes: std.bytes.Bytes.into_vec(move out) }
+}
+
+priv fn valid_format(width: u32, height: u32, size: u32) -> bool {
+    width != 0 && height != 0 && size != 0 && size <= 8388608
+}
+
+priv fn valid_dequeued(index: u32, used: u32, reported_length: u32, mapped_length: u64, flags: u32) -> bool {
+    index == 0 && used != 0 && used <= reported_length && used.to_u64() <= mapped_length && flags & 0x40 == 0
+}

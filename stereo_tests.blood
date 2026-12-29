@@ -1,0 +1,97 @@
+namespace leapmotion.stereo
+
+test "splits a two row asymmetric fixture in row major order" {
+    let input: [u8; 12] = [1, 201, 2, 202, 3, 203, 4, 204, 5, 205, 6, 206]
+    let a: [u8; 6] = [0, 0, 0, 0, 0, 0]
+    let b: [u8; 6] = [0, 0, 0, 0, 0, 0]
+    decode_into(3, 2, input, mut a, mut b)?
+    assert a == [1, 2, 3, 4, 5, 6]
+    assert b == [201, 202, 203, 204, 205, 206]
+}
+
+test "single pixel and reusable buffers" {
+    let a: [u8; 1] = [99]
+    let b: [u8; 1] = [98]
+    decode_into(1, 1, [0, 255], mut a, mut b)?
+    assert a[0] == 0
+    assert b[0] == 255
+    decode_into(1, 1, [14, 17], mut a, mut b)?
+    assert a[0] == 14
+    assert b[0] == 17
+    decode_into(1, 1, [14, 17], mut a, mut b)?
+    assert a[0] == 14
+    assert b[0] == 17
+}
+
+test "dimensions validate before arithmetic including maximum boundary" {
+    assert plane_pixels(640, 240)? == 153600
+    assert plane_pixels(2048, 2048)? == max_plane_pixels()
+    let zero = try { plane_pixels(0, 1)?; false } catch { DecodeError.EmptyDimensions => true, _ => ? }
+    let zero_height = try { plane_pixels(1, 0)?; false } catch { DecodeError.EmptyDimensions => true, _ => ? }
+    let over = try { plane_pixels(max_plane_pixels() + 1, 1)?; false } catch { DecodeError.FrameTooLarge => true, _ => ? }
+    let overflow = try { plane_pixels(std.u64.MAX, std.u64.MAX)?; false } catch { DecodeError.FrameTooLarge => true, _ => ? }
+    assert zero && zero_height && over && overflow
+}
+
+test "rejects short long and mismatched planes without mutating outputs" {
+    let a: [u8; 2] = [111, 112]
+    let b: [u8; 2] = [113, 114]
+    let short = try { decode_into(2, 1, [1, 2, 3], mut a, mut b)?; false } catch {
+        DecodeError.PayloadLength { expected, actual } => expected == 4 && actual == 3,
+        _ => ?,
+    }
+    assert short && a == [111, 112] && b == [113, 114]
+    let long = try { decode_into(2, 1, [1, 2, 3, 4, 5], mut a, mut b)?; false } catch {
+        DecodeError.PayloadLength { expected, actual } => expected == 4 && actual == 5,
+        _ => ?,
+    }
+    assert long && a == [111, 112] && b == [113, 114]
+    let wrong: [u8; 1] = [115]
+    let mismatch = try { decode_into(2, 1, [1, 2, 3, 4], mut a, mut wrong)?; false } catch {
+        DecodeError.PlaneLength { expected, lane0, lane1 } => expected == 2 && lane0 == 2 && lane1 == 1,
+        _ => ?,
+    }
+    assert mismatch && a == [111, 112] && wrong == [115]
+}
+
+test "rejection of oversize payload and wrong first plane leaves outputs unchanged" {
+    let oversized = Vec.filled<u8>(max_plane_pixels() * 2 + 1, 7)
+    let a: [u8; 1] = [91]
+    let b: [u8; 1] = [92]
+    let too_much = try { decode_into(1, 1, oversized, mut a, mut b)?; false } catch {
+        DecodeError.PayloadLength { expected, actual } => expected == 2 && actual == 8388609,
+        _ => ?,
+    }
+    assert too_much && a[0] == 91 && b[0] == 92
+    let empty: [u8; 0] = []
+    let wrong = try { decode_into(1, 1, [5, 6], mut empty, mut b)?; false } catch {
+        DecodeError.PlaneLength { expected, lane0, lane1 } => expected == 1 && lane0 == 0 && lane1 == 1,
+        _ => ?,
+    }
+    assert wrong && b[0] == 92
+}
+
+test "maximum payload is accepted and above maximum is rejected" {
+    let pixels = max_plane_pixels()
+    let src = Vec.filled<u8>(pixels * 2, 42)
+    let a = Vec.filled<u8>(pixels, 0)
+    let b = Vec.filled<u8>(pixels, 0)
+    decode_into(4096, 1024, src, mut a, mut b)?
+    assert a[0] == 42 && b[0] == 42
+    assert a[pixels - 1] == 42 && b[pixels - 1] == 42
+    let rejected = try { decode_into(pixels + 1, 1, src, mut a, mut b)?; false } catch {
+        DecodeError.FrameTooLarge => true,
+        _ => ?,
+    }
+    assert rejected
+    assert a[0] == 42 && b[0] == 42
+}
+
+test "640 by 240 accepts 307200 bytes" {
+    let src = Vec.filled<u8>(307200, 17)
+    let a = Vec.filled<u8>(153600, 0)
+    let b = Vec.filled<u8>(153600, 0)
+    decode_into(640, 240, src, mut a, mut b)?
+    assert a[0] == 17 && b[0] == 17
+    assert a[153599] == 17 && b[153599] == 17
+}

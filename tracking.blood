@@ -1,0 +1,114 @@
+//! Transport-independent, rectified stereo landmark triangulation.
+namespace leapmotion.tracking
+
+/// Which rectified camera produced a landmark observation.
+@derive(Copy, Eq)
+pub enum Eye { Left, Right }
+
+/// One caller-supplied, undistorted and rectified image landmark.
+/// Pixel coordinates use the top-left origin, x right and y down.
+/// Timestamps are nanoseconds in one caller-defined clock domain and must be
+/// identical for the two synchronized eyes. `landmark_id` is caller-defined.
+@derive(Copy)
+pub struct Observation {
+    eye: Eye,
+    timestamp_ns: u64,
+    landmark_id: u32,
+    x_px: f64,
+    y_px: f64,
+}
+
+/// Intrinsics of already-rectified stereo images and a positive baseline.
+/// Both cameras must share the same focal lengths and axes; the right camera
+/// is displaced by `baseline_m` along the left camera's positive X axis.
+/// This model does not itself rectify images or model lens distortion.
+pub struct Calibration {
+    width_px: u32,
+    height_px: u32,
+    fx_px: f64,
+    fy_px: f64,
+    left_cx_px: f64,
+    left_cy_px: f64,
+    right_cx_px: f64,
+    right_cy_px: f64,
+    baseline_m: f64,
+    min_disparity_px: f64,
+    max_vertical_error_px: f64,
+}
+
+/// A triangulated landmark in metres relative to the left camera: X right,
+/// Y down, Z forward. The original observation timestamp and ID are retained.
+@derive(Copy)
+pub struct Landmark {
+    timestamp_ns: u64,
+    landmark_id: u32,
+    x_m: f64,
+    y_m: f64,
+    z_m: f64,
+}
+
+/// Why a stereo observation cannot be triangulated.
+@derive(Copy, Eq)
+pub enum TriangulationError {
+    /// A calibration parameter is non-finite, out of range, or non-positive.
+    InvalidCalibration,
+    /// Pixel coordinates are non-finite or outside the image.
+    InvalidObservation,
+    /// Eye order, timestamp or landmark identity differs.
+    MismatchedObservation,
+    /// Rectified vertical coordinates disagree beyond the configured threshold.
+    VerticalMismatch,
+    /// Corrected horizontal disparity is non-positive or below the threshold.
+    InsufficientDisparity,
+}
+
+/// Triangulate matched observations of a single landmark.
+///
+/// This checks geometry, not whether the caller correctly associated the two
+/// images or detected an actual hand. Values at either configured error limit
+/// are accepted. Invalid input is returned as a typed failure rather than a trap.
+pub fn triangulate(cal: Calibration, left: Observation, right: Observation) -> Landmark fails { TriangulationError } {
+    if !valid_calibration(cal) { fail .InvalidCalibration }
+    if left.eye != .Left || right.eye != .Right || left.timestamp_ns != right.timestamp_ns || left.landmark_id != right.landmark_id {
+        fail .MismatchedObservation
+    }
+    if !valid_observation(cal, left) || !valid_observation(cal, right) { fail .InvalidObservation }
+
+    let lx = left.x_px - cal.left_cx_px
+    let rx = right.x_px - cal.right_cx_px
+    let ly = left.y_px - cal.left_cy_px
+    let ry = right.y_px - cal.right_cy_px
+    if (ly - ry).abs() > cal.max_vertical_error_px { fail .VerticalMismatch }
+    let disparity = lx - rx
+    if disparity < cal.min_disparity_px { fail .InsufficientDisparity }
+
+    let z = cal.fx_px * cal.baseline_m / disparity
+    Landmark {
+        timestamp_ns: left.timestamp_ns,
+        landmark_id: left.landmark_id,
+        x_m: lx * z / cal.fx_px,
+        y_m: (ly + ry) * 0.5 * z / cal.fy_px,
+        z_m: z,
+    }
+}
+
+priv fn in_range(x: f64, lo: f64, hi: f64) -> bool {
+    // Ordered comparisons reject both NaN and infinity.
+    x >= lo && x <= hi
+}
+
+priv fn valid_calibration(cal: Calibration) -> bool {
+    cal.width_px > 0 && cal.width_px <= 1000000 && cal.height_px > 0 && cal.height_px <= 1000000 &&
+    in_range(cal.fx_px, 0.000001, 1000000.0) && in_range(cal.fy_px, 0.000001, 1000000.0) &&
+    in_range(cal.left_cx_px, -1000000.0, 1000000.0) && in_range(cal.left_cy_px, -1000000.0, 1000000.0) &&
+    in_range(cal.right_cx_px, -1000000.0, 1000000.0) && in_range(cal.right_cy_px, -1000000.0, 1000000.0) &&
+    in_range(cal.baseline_m, 0.000001, 1000.0) &&
+    in_range(cal.min_disparity_px, 0.000001, 1000000.0) &&
+    in_range(cal.max_vertical_error_px, 0.0, 1000000.0)
+}
+
+priv fn valid_observation(cal: Calibration, obs: Observation) -> bool {
+    // Strictly less than width/height: image extents are half-open.
+    obs.x_px >= 0.0 && obs.x_px < cal.width_px.to_f64() &&
+    obs.y_px >= 0.0 && obs.y_px < cal.height_px.to_f64()
+}

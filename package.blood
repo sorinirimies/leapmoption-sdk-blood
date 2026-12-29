@@ -2,5 +2,6 @@ Package {
     name: "leapmotion"
     version: "0.1.0"
     entry: "leapmotion.doctor.main"
-    caps: [.Fs, .Stdio]
+    caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi { symbols: ["open", "close", "ioctl", "poll", "mmap", "munmap", "memcpy"] }
 }

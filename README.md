@@ -4,9 +4,11 @@ Early Blood-language foundation for an independent Leap Motion SDK. The implemen
 
 ## Status
 
-The Blood library identifies compatible USB IDs and discovers devices through Linux sysfs. `blood run` runs a read-only diagnostic: it prints matching bus entries, exits 1 if none are found, and reports filesystem errors. It does not open the camera or require the Ultraleap runtime. No streaming, calibration, hand tracking, or permissions management is implemented yet.
+`blood run` discovers compatible USB devices through Linux sysfs without opening the camera. To try one frame through Blood's Linux x86_64 V4L2 path, use `blood run -- --capture /dev/video0` (replace the node with your controller's video node, not its metadata node). The probe uses the existing camera format and does not change firmware or run a vendor initialization sequence. Its 3-second timeout bounds polling, not kernel ioctls.
 
-On the development machine, the diagnostic found controller `f182:0003` at `1-10`. Linux `uvcvideo` exposes `/dev/video0` (YUYV video) and `/dev/video1` (metadata); both granted the current user read/write access. `v4l2-ctl` enumerated video formats and started streaming, but the default-mode smoke test timed out after eight seconds without dequeuing a frame. The raw USB node was root-writable only. The V4L2 tool was used for manual verification, not by the SDK.
+On the development machine, discovery found `f182:0003` at `1-10`. Linux `uvcvideo` exposes `/dev/video0` (YUYV video) and `/dev/video1` (metadata); both grant the user read/write access. Both `v4l2-ctl` and Blood reached stream start but timed out without receiving a frame. The independent `v4l2-ctl` probe also timed out requesting a single frame in YUYV modes 752×120 and 640×480. The raw USB node is root-writable only. Ultraleap's LeapUVC documentation says its stock UVC path requires a Windows firmware unlock; we have not established this unit's unlock state or proven the cause. OpenMotion documents a separate raw USB bring-up path. Neither an unlock nor raw USB initialization was attempted.
+
+There are independently tested Blood modules for [stereo byte decoding](docs/stereo.md), [grayscale preprocessing](docs/inference.md), and [3D landmark triangulation](docs/tracking.md). They are not yet a live pipeline: V4L2 bytes have not been verified to match the decoder, and the SDK does not yet detect hands, match landmarks, or load device calibration.
 
 ## Development
 
@@ -23,7 +25,9 @@ blood build --release -o ./leapmotion-doctor
 ./leapmotion-doctor
 ```
 
-SDK and diagnostic sources are entirely Blood. No Rust, C shim, shell subprocess, or vendor tracking runtime is required by the implementation. Linux discovery uses OS facilities via Blood's standard library. The package has no external Blood dependencies and does not expose a C ABI. Linux x86_64 discovery is verified on hardware; other targets are untested.
+SDK and diagnostic sources are entirely Blood. Linux discovery uses Blood's standard library; capture calls libc and the Linux V4L2 ABI directly. No Rust, C shim, shell subprocess, or vendor runtime is used. Linux x86_64 discovery is verified on hardware; successful capture and other targets are unverified.
+
+`blood lint` currently reports `unwired_export` for the decoder, preprocessor, and triangulation APIs. These warnings remain visible until real callers can use them with verified data.
 
 ## Next steps
 

@@ -1,0 +1,69 @@
+//! Portable preprocessing for future native markerless inference. No detection
+//! or model is implemented by this module.
+namespace leapmotion.inference
+
+/// Largest input or output plane accepted by this implementation, in pixels.
+pub fn max_plane_pixels() -> u64 { 4194304 }
+
+/// A rectangular crop in input-pixel coordinates, with an exclusive right and bottom.
+@derive(Copy)
+pub struct Roi {
+    x: u64,
+    y: u64,
+    width: u64,
+    height: u64,
+}
+
+/// Dimensions in pixels of a densely packed, row-major image.
+@derive(Copy)
+pub struct Size {
+    width: u64,
+    height: u64,
+}
+
+/// Reasons a source image, crop, or requested tensor cannot be prepared.
+@derive(Copy, Eq, Show)
+pub enum PrepareError {
+    /// A width or height is zero, or exceeds the supported pixel budget.
+    InvalidSize,
+    /// The source slice length is not exactly width times height.
+    InvalidPlaneLength,
+    /// The crop is empty or extends past the source image.
+    InvalidRoi,
+}
+
+/// Crop a tightly packed 8-bit grayscale plane and resize it to one row-major
+/// f32 channel in [0,1]. Destination pixel centers choose the nearest source
+/// pixel (ties go to the right/bottom). This defines no camera or eye ordering,
+/// and is not a hand detector or a particular model's preprocessing contract.
+/// Source and destination are limited to `max_plane_pixels()` each; invalid
+/// dimensions, lengths, and crops fail before allocation.
+pub fn prepare_grayscale(plane: [u8], source: Size, roi: Roi, output: Size) -> Vec<f32> fails { PrepareError } {
+    validate_size(source)?
+    validate_size(output)?
+    if plane.len() != source.width * source.height { fail .InvalidPlaneLength }
+    if roi.width == 0 || roi.height == 0 || roi.x >= source.width || roi.y >= source.height {
+        fail .InvalidRoi
+    }
+    // Subtract before comparing so adversarial x/width values cannot overflow.
+    if roi.width > source.width - roi.x || roi.height > source.height - roi.y {
+        fail .InvalidRoi
+    }
+    let pixels = Vec.with_capacity<f32>(output.width * output.height)
+    for y in 0..output.height {
+        // Bounded dimensions guarantee these products are far below u64::MAX.
+        let sy = roi.y + ((2 * y + 1) * roi.height) / (2 * output.height)
+        for x in 0..output.width {
+            let sx = roi.x + ((2 * x + 1) * roi.width) / (2 * output.width)
+            pixels.push(plane[sy * source.width + sx].to_f32() / 255.0)
+        }
+    }
+    pixels
+}
+
+priv fn validate_size(size: Size) fails { PrepareError } {
+    if size.width == 0 || size.height == 0 || size.width > max_plane_pixels() || size.height > max_plane_pixels() {
+        fail .InvalidSize
+    }
+    if size.height > max_plane_pixels() / size.width { fail .InvalidSize }
+}

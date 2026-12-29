@@ -1,0 +1,7 @@
+# Stereo payload decoder
+
+`leapmotion.stereo.decode_into(width, height, payload, mut lane0, mut lane1)` splits an **already extracted, contiguous pixel payload** into two caller-provided, tightly packed 8-bit planes. Pixel `i` maps `payload[2*i]` to lane 0 and `payload[2*i+1]` to lane 1, in input order. These names do not assert which physical camera is left or right. Neither payload extraction nor row padding, USB transfer headers, UVC framing, color conversion, calibration or tracking is implemented here.
+
+Both dimensions must be nonzero. The maximum plane size is 4,194,304 pixels (maximum payload 8,388,608 bytes). Inputs must have exactly two bytes per pixel and each output must have exactly one byte per pixel. The function checks dimensions, then payload length, then plane lengths before writing. It returns `DecodeError` for each category and leaves both outputs unchanged on an ordinary validation failure. Slices must not alias each other or the source. Callers may reuse buffers; the decoder performs no allocations.
+
+The independent [OpenMotion project](https://github.com/coleman-sagil/OpenMotion/blob/29b3ead5eb4ab23fa24f9451b8d682088c1d3c4c/rust-driver/src/lib.rs) reports 640×240 per-eye interleaved data of 307,200 bytes. That is a useful shape for a synthetic test, not evidence that arbitrary V4L2 YUYV buffers or raw USB transfers can be passed directly to this decoder. The physical lane mapping and actual device capture have not been verified. This decoder was written independently, with no copied source from that project.
